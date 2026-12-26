@@ -18,13 +18,17 @@ class SiteGraphService:
         self._lock = threading.Lock()
 
     def start_scan(self, domain: str, allowed_subdomains: list[str] | None = None,
-                   max_pages: int | None = None, max_depth: int | None = None) -> str:
+                   max_pages: int | None = None, max_depth: int | None = None,
+                   render_javascript: bool | None = None) -> str:
         scope = Scope(domain, set(allowed_subdomains or []))
         effective = Settings(**self.settings.__dict__)
         if max_pages is not None:
             effective.max_pages = max(1, min(int(max_pages), 10000))
         if max_depth is not None:
             effective.max_depth = max(0, min(int(max_depth), 30))
+        if render_javascript is not None:
+            effective.browser_rendering = bool(render_javascript)
+        effective.validate()
         scan_id = self.db.create_scan(
             scope.seed_url, scope.root_host,
             {**effective.__dict__, "allowed_subdomains": sorted(scope.allowed_hosts - {scope.root_host})},
@@ -41,6 +45,11 @@ class SiteGraphService:
         settings = Settings(**{key: value for key, value in settings_data.items()
                                if key in Settings.__dataclass_fields__})
         self.db.control(scan_id, "queued")
+        previous = self._threads.get(scan_id)
+        if previous and previous.is_alive():
+            previous.join(timeout=10)
+            if previous.is_alive():
+                return False
         self._launch(scan_id, scan["seed_url"], subdomains, settings)
         return True
 
