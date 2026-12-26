@@ -43,6 +43,25 @@ def test_scan_persistence_and_relationship_graph(tmp_path):
     assert graph.edges["https://example.com/", "https://example.com/app.js"]["relation"] == "loads"
 
 
+def test_resume_recovers_interrupted_queue_items(tmp_path):
+    db = Database(str(tmp_path / "sitegraph.sqlite3"))
+    scan_id = db.create_scan("https://example.com/", "example.com", {})
+    item = db.next_queue_item(scan_id)
+    assert item["status"] == "pending"
+    assert item["attempts"] == 1
+
+    recovered = db.requeue_interrupted(scan_id)
+
+    assert recovered == 1
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT status, attempts FROM scan_queue WHERE scan_id=?",
+            (scan_id,),
+        ).fetchone()
+    assert row["status"] == "pending"
+    assert row["attempts"] == 1
+
+
 def test_exports_write_expected_formats(tmp_path):
     db = Database(str(tmp_path / "sitegraph.sqlite3"))
     scan_id = db.create_scan("https://example.com/", "example.com", {})
