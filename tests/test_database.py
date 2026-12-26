@@ -47,7 +47,7 @@ def test_resume_recovers_interrupted_queue_items(tmp_path):
     db = Database(str(tmp_path / "sitegraph.sqlite3"))
     scan_id = db.create_scan("https://example.com/", "example.com", {})
     item = db.next_queue_item(scan_id)
-    assert item["status"] == "pending"
+    assert item["status"] == "processing"
     assert item["attempts"] == 1
 
     recovered = db.requeue_interrupted(scan_id)
