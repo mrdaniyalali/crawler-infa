@@ -10,7 +10,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from .classifier import classify_resource
+from .classifier import classify_resource, directory_for
 from .config import Settings
 from .database import Database
 from .extractor import extract_css, extract_html, find_endpoints
@@ -30,6 +30,7 @@ class Scanner:
         self.robots: dict[str, RobotFileParser | None] = {}
         self.sitemaps_seen: set[str] = set()
         self.inspected_resources: set[str] = set()
+        self.browser_renderer = None
         self.last_request = 0.0
         self.client = httpx.Client(
             timeout=httpx.Timeout(settings.request_timeout_seconds),
@@ -40,6 +41,32 @@ class Scanner:
 
     def close(self) -> None:
         self.client.close()
+
+    def _add_hierarchy(self, scan_id: str, url: str) -> None:
+        host = host_of(url)
+        domain_url = f"domain://{self.scope.root_host}"
+        self.db.save_node(scan_id, {
+            "url": domain_url, "node_type": "domain", "hostname": self.scope.root_host,
+            "metadata": {"scope": "root"},
+        })
+        if host != self.scope.root_host:
+            subdomain_url = f"subdomain://{host}"
+            self.db.save_node(scan_id, {
+                "url": subdomain_url, "node_type": "subdomain", "hostname": host,
+                "metadata": {"scope": "explicitly_authorized"},
+            })
+            self.db.save_edge(scan_id, subdomain_url, domain_url, "belongs_to", "domain_mapping")
+            hosted_node = subdomain_url
+        else:
+            hosted_node = domain_url
+        self.db.save_edge(scan_id, url, hosted_node, "hosted_on", "domain_mapping")
+        path = directory_for(url)
+        directory_url = f"directory://{host}{path}"
+        self.db.save_node(scan_id, {
+            "url": directory_url, "node_type": "directory", "hostname": host,
+            "metadata": {"path": path},
+        })
+        self.db.save_edge(scan_id, url, directory_url, "belongs_to", "directory_mapping")
 
     def _polite_wait(self) -> None:
         delay = max(0.0, self.settings.request_delay_seconds - (time.monotonic() - self.last_request))
@@ -120,6 +147,7 @@ class Scanner:
             "metadata": {"discovery_source": source_kind},
         })
         self.db.save_edge(scan_id, source, normalized, relation, source_kind)
+        self._add_hierarchy(scan_id, normalized)
         if depth <= self.settings.max_depth:
             with self.db.connect() as conn:
                 self.db.enqueue(conn, scan_id, normalized, depth, source_kind)
@@ -170,6 +198,7 @@ class Scanner:
             "discovered_from": source, "metadata": {"relation": relation},
         })
         self.db.save_edge(scan_id, source, normalized, relation, "html")
+        self._add_hierarchy(scan_id, normalized)
         if kind in {"javascript", "css"} and self._robots_allowed(normalized):
             self._inspect_text_resource(scan_id, normalized, source, depth)
 
@@ -188,6 +217,7 @@ class Scanner:
                 "size_bytes": len(body), "content_hash": digest, "depth": depth,
                 "discovered_from": source,
             })
+            self._add_hierarchy(scan_id, final_url)
             text = body.decode("utf-8", errors="replace")
             if kind == "javascript":
                 for endpoint, endpoint_type in find_endpoints(text, url):
@@ -309,6 +339,11 @@ class Scanner:
         })
         self.db.observe(scan_id, final_url, "http", f"{response.status_code} {content_type}")
         html = body.decode("utf-8", errors="replace")
+        if self.browser_renderer:
+            rendered_html = self.browser_renderer.render(final_url)
+            if rendered_html:
+                html = rendered_html
+                self.db.observe(scan_id, final_url, "playwright", "Rendered DOM after page scripts initialized")
         extraction = extract_html(html, final_url)
         self.db.save_node(scan_id, {
             "url": final_url, "node_type": "page", "hostname": host_of(final_url),
@@ -317,6 +352,7 @@ class Scanner:
             "depth": depth, "discovered_from": item.get("discovered_from"),
             "metadata": extraction.metadata,
         })
+        self._add_hierarchy(scan_id, final_url)
         if extraction.canonical:
             self.db.save_edge(scan_id, final_url, extraction.canonical, "references", "canonical")
         for tech, evidence in extraction.technologies:
@@ -336,6 +372,21 @@ class Scanner:
 
     def run(self, scan_id: str, seed_url: str, allowed_subdomains: set[str] | None = None) -> None:
         self.scope = Scope(seed_url, allowed_subdomains)
+        if self.settings.browser_rendering:
+            try:
+                from .browser import BrowserRenderer
+                self.browser_renderer = BrowserRenderer(
+                    self.scope, self.settings.user_agent, self.settings.verify_tls,
+                    self.settings.browser_timeout_ms, self.settings.browser_wait_ms,
+                )
+            except Exception as exc:
+                logger.warning("JavaScript rendering unavailable; continuing with HTTP discovery: %s", exc)
+                self.db.observe(scan_id, seed_url, "playwright_unavailable", str(exc))
+        self.db.save_domain(scan_id, self.scope.root_host, "authorized")
+        self.db.save_node(scan_id, {
+            "url": f"domain://{self.scope.root_host}", "node_type": "domain",
+            "hostname": self.scope.root_host, "metadata": {"scope": "root"},
+        })
         self.db.set_scan_status(scan_id, "running")
         processed = 0
         try:
@@ -362,4 +413,9 @@ class Scanner:
             logger.exception("Scan %s failed", scan_id)
             self.db.mark_finished(scan_id, "failed")
         finally:
+            if self.browser_renderer:
+                try:
+                    self.browser_renderer.close()
+                except Exception:
+                    logger.exception("Could not close Playwright browser")
             self.close()
