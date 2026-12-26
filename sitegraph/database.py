@@ -190,11 +190,16 @@ class Database:
             ).fetchone()
             if not row:
                 return None
+            updated_at = utcnow()
             db.execute(
                 "UPDATE scan_queue SET status='processing', attempts=attempts+1, updated_at=? WHERE id=?",
-                (utcnow(), row["id"]),
+                (updated_at, row["id"]),
             )
-            return dict(row)
+            item = dict(row)
+            item["status"] = "processing"
+            item["attempts"] = int(row["attempts"]) + 1
+            item["updated_at"] = updated_at
+            return item
 
     def queue_status(self, item_id: int, status: str, error: str | None = None) -> None:
         with self.connect() as db:
