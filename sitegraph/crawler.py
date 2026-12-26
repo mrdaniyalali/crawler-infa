@@ -10,9 +10,9 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from .classifier import classify_resource, directory_for
+from .classifier import classify_resource
 from .config import Settings
-from .database import Database, utcnow
+from .database import Database
 from .extractor import extract_css, extract_html, find_endpoints
 from .scope import Scope, ScopeError, host_of, normalize_url
 
@@ -28,6 +28,8 @@ class Scanner:
         self.db = db
         self.settings = settings
         self.robots: dict[str, RobotFileParser | None] = {}
+        self.sitemaps_seen: set[str] = set()
+        self.inspected_resources: set[str] = set()
         self.last_request = 0.0
         self.client = httpx.Client(
             timeout=httpx.Timeout(settings.request_timeout_seconds),
@@ -51,7 +53,7 @@ class Scanner:
             self.scope.require(current)
             self._polite_wait()
             try:
-                with self.client.stream(method, current, headers={"Range": "bytes=0-262143"}) as response:
+                with self.client.stream(method, current) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
                         if not location:
@@ -61,6 +63,9 @@ class Scanner:
                     if method == "HEAD" or response.status_code in {204, 304}:
                         return response, b""
                     limit = max_bytes or self.settings.max_asset_metadata_bytes
+                    declared_size = response.headers.get("content-length")
+                    if declared_size and declared_size.isdigit() and int(declared_size) > limit:
+                        raise FetchError(f"Response declares {declared_size} bytes; limit is {limit}")
                     body = bytearray()
                     for chunk in response.iter_bytes():
                         body.extend(chunk)
@@ -92,8 +97,8 @@ class Scanner:
         parser = self.robots[host]
         return parser.can_fetch(self.settings.user_agent, url) if parser else True
 
-    def _save_reference(self, scan_id: str, source: str, raw_url: str, relation: str,
-                        source_kind: str, depth: int) -> None:
+    def _queue_url(self, scan_id: str, source: str, raw_url: str, relation: str,
+                   source_kind: str, depth: int) -> None:
         normalized = normalize_url(raw_url, source)
         if not normalized:
             return
@@ -107,14 +112,20 @@ class Scanner:
             self.db.save_edge(scan_id, source, normalized, relation, source_kind)
             self.db.save_domain(scan_id, host, "external_dependency")
             return
-        self.db.save_edge(scan_id, source, normalized, relation, source_kind)
-        self.db.enqueue_with_connection(scan_id, normalized, depth, source_kind) if hasattr(self.db, "enqueue_with_connection") else None
-        # Database.enqueue is intentionally used through its public helper below.
-        with self.db.connect() as conn:
-            self.db.enqueue(conn, scan_id, normalized, depth, source_kind)
 
-    def _record_resource(self, scan_id: str, source: str, raw_url: str, relation: str,
-                         depth: int) -> None:
+        self.db.save_domain(scan_id, host, "authorized")
+        self.db.save_node(scan_id, {
+            "url": normalized, "node_type": "page", "hostname": host,
+            "depth": depth, "discovered_from": source,
+            "metadata": {"discovery_source": source_kind},
+        })
+        self.db.save_edge(scan_id, source, normalized, relation, source_kind)
+        if depth <= self.settings.max_depth:
+            with self.db.connect() as conn:
+                self.db.enqueue(conn, scan_id, normalized, depth, source_kind)
+
+    def _record_resource(self, scan_id: str, source: str, raw_url: str,
+                         relation: str, depth: int) -> None:
         normalized = normalize_url(raw_url, source)
         if not normalized:
             return
@@ -129,28 +140,50 @@ class Scanner:
             self.db.save_domain(scan_id, host, "external_dependency")
             return
 
-        kind = classify_resource(normalized)
         self.db.save_domain(scan_id, host, "authorized")
+        if normalized in self.inspected_resources:
+            self.db.save_edge(scan_id, source, normalized, relation, "html")
+            return
+        self.inspected_resources.add(normalized)
+        kind = classify_resource(normalized)
+        content_type = None
+        status_code = None
+        size_bytes = None
+        if self._robots_allowed(normalized):
+            try:
+                head, _ = self._request(normalized, method="HEAD")
+                content_type = head.headers.get("content-type")
+                status_code = head.status_code
+                size_header = head.headers.get("content-length")
+                size_bytes = int(size_header) if size_header and size_header.isdigit() else None
+                detected = classify_resource(normalized, content_type)
+                if detected != "unknown":
+                    kind = detected
+            except Exception as exc:
+                self.db.observe(scan_id, normalized, "resource_head_error", str(exc))
+        else:
+            self.db.observe(scan_id, normalized, "robots.txt", "Resource disallowed by robots.txt")
+
         self.db.save_node(scan_id, {
-            "url": normalized, "node_type": kind, "hostname": host, "depth": depth,
+            "url": normalized, "node_type": kind, "hostname": host, "status_code": status_code,
+            "content_type": content_type, "size_bytes": size_bytes, "depth": depth,
             "discovered_from": source, "metadata": {"relation": relation},
         })
         self.db.save_edge(scan_id, source, normalized, relation, "html")
-
-        if kind in {"javascript", "css"}:
+        if kind in {"javascript", "css"} and self._robots_allowed(normalized):
             self._inspect_text_resource(scan_id, normalized, source, depth)
 
     def _inspect_text_resource(self, scan_id: str, url: str, source: str, depth: int) -> None:
-        if not self._robots_allowed(url):
-            self.db.observe(scan_id, url, "robots.txt", "Disallowed by robots.txt")
-            return
         try:
             response, body = self._request(url, max_bytes=self.settings.max_response_bytes)
             content_type = response.headers.get("content-type", "")
             kind = classify_resource(url, content_type)
             digest = hashlib.sha256(body).hexdigest() if body else None
+            final_url = normalize_url(str(response.url)) or url
+            if not self.scope.allows(final_url):
+                raise ScopeError("Resource redirect left the configured scope")
             self.db.save_node(scan_id, {
-                "url": str(response.url), "node_type": kind, "hostname": host_of(str(response.url)),
+                "url": final_url, "node_type": kind, "hostname": host_of(final_url),
                 "status_code": response.status_code, "content_type": content_type,
                 "size_bytes": len(body), "content_hash": digest, "depth": depth,
                 "discovered_from": source,
@@ -165,7 +198,6 @@ class Scanner:
                             "url": endpoint, "node_type": "api_reference", "hostname": host_of(endpoint),
                             "depth": depth, "discovered_from": url,
                         })
-                # Capture explicit relative module imports and asset-like strings; never guess paths.
                 for value in re.findall(r"""(?:from|import)\s*['"]([^'"]+)['"]""", text):
                     candidate = normalize_url(value, url)
                     if candidate and self.scope.allows(candidate):
@@ -178,45 +210,75 @@ class Scanner:
             self.db.increment_error(scan_id)
 
     def _discover_sitemaps(self, scan_id: str, base_url: str, depth: int = 0) -> None:
-        origin = f"{urlsplit(base_url).scheme}://{host_of(base_url)}"
+        host = host_of(base_url)
+        if host in self.sitemaps_seen:
+            return
+        self.sitemaps_seen.add(host)
+        origin = f"{urlsplit(base_url).scheme}://{host}"
         candidates = {urljoin(origin, "/sitemap.xml")}
-        robots = self.robots.get(host_of(base_url))
+        robots = self.robots.get(host)
         if robots:
             candidates.update(url for url in robots.site_maps() or [])
         visited: set[str] = set()
-        while candidates:
+        while candidates and len(visited) < 20:
             sitemap_url = candidates.pop()
             normalized = normalize_url(sitemap_url)
             if not normalized or normalized in visited or not self.scope.allows(normalized):
                 continue
             visited.add(normalized)
+            if not self._robots_allowed(normalized):
+                continue
             try:
                 response, body = self._request(normalized, max_bytes=self.settings.max_response_bytes)
                 if response.status_code >= 400:
                     continue
                 root = ET.fromstring(body)
+                is_index = "sitemapindex" in root.tag.lower()
                 for element in root.iter():
                     if element.tag.lower().endswith("loc") and element.text:
                         location = normalize_url(element.text.strip(), normalized)
                         if not location or not self.scope.allows(location):
                             continue
-                        if location.lower().endswith(".xml") and ("sitemap" in root.tag.lower() or "sitemapindex" in root.tag.lower()):
+                        if is_index and location.lower().endswith(".xml"):
                             candidates.add(location)
                         else:
-                            self.db.save_edge(scan_id, normalized, location, "references", "sitemap")
-                            with self.db.connect() as conn:
-                                self.db.enqueue(conn, scan_id, location, depth, "sitemap")
+                            self._queue_url(scan_id, normalized, location, "references", "sitemap", depth)
                 self.db.observe(scan_id, normalized, "sitemap", "Parsed sitemap XML")
             except Exception as exc:
                 self.db.observe(scan_id, normalized, "sitemap_error", str(exc))
 
     def _process_page(self, scan_id: str, item: dict) -> None:
         url, depth = item["url"], int(item["depth"])
+        if depth > self.settings.max_depth:
+            return
         if not self._robots_allowed(url):
             self.db.observe(scan_id, url, "robots.txt", "Disallowed by robots.txt")
             return
+
+        # HEAD first so large PDFs, media, and binary resources are inventoried without downloading.
+        try:
+            head, _ = self._request(url, method="HEAD")
+            content_type = head.headers.get("content-type", "")
+            kind = classify_resource(url, content_type)
+            if kind not in {"page", "unknown"} and head.status_code < 400:
+                size_header = head.headers.get("content-length")
+                size_bytes = int(size_header) if size_header and size_header.isdigit() else None
+                self.db.save_node(scan_id, {
+                    "url": url, "node_type": kind, "hostname": host_of(url),
+                    "status_code": head.status_code, "content_type": content_type,
+                    "size_bytes": size_bytes, "depth": depth,
+                    "discovered_from": item.get("discovered_from"),
+                })
+                self.db.save_domain(scan_id, host_of(url), "authorized")
+                return
+            if head.status_code in {405, 501}:
+                content_type = ""
+        except FetchError:
+            head = None
+            content_type = ""
+
         response, body = self._request(url, max_bytes=self.settings.max_response_bytes)
-        content_type = response.headers.get("content-type", "")
+        content_type = response.headers.get("content-type", content_type or "")
         kind = classify_resource(url, content_type)
         if response.status_code >= 400:
             self.db.save_node(scan_id, {
@@ -225,32 +287,36 @@ class Scanner:
                 "depth": depth, "discovered_from": item.get("discovered_from"),
             })
             return
-        digest = hashlib.sha256(body).hexdigest()
         final_url = normalize_url(str(response.url)) or url
         if not self.scope.allows(final_url):
             raise ScopeError("Final response URL left the configured scope")
+        self.db.save_domain(scan_id, host_of(final_url), "authorized")
+        if kind != "page":
+            self.db.save_node(scan_id, {
+                "url": final_url, "node_type": kind, "hostname": host_of(final_url),
+                "status_code": response.status_code, "content_type": content_type,
+                "size_bytes": len(body), "depth": depth,
+                "discovered_from": item.get("discovered_from"),
+            })
+            return
+
+        digest = hashlib.sha256(body).hexdigest()
         self.db.save_node(scan_id, {
-            "url": final_url, "node_type": kind, "hostname": host_of(final_url),
+            "url": final_url, "node_type": "page", "hostname": host_of(final_url),
             "status_code": response.status_code, "content_type": content_type,
             "size_bytes": len(body), "content_hash": digest, "depth": depth,
             "discovered_from": item.get("discovered_from"),
         })
-        self.db.save_domain(scan_id, host_of(final_url), "authorized")
         self.db.observe(scan_id, final_url, "http", f"{response.status_code} {content_type}")
-        if kind != "page":
-            self.db.queue_status(item["id"], "done")
-            return
-
         html = body.decode("utf-8", errors="replace")
         extraction = extract_html(html, final_url)
-        if extraction.title:
-            self.db.save_node(scan_id, {
-                "url": final_url, "node_type": "page", "hostname": host_of(final_url),
-                "title": extraction.title, "status_code": response.status_code,
-                "content_type": content_type, "size_bytes": len(body), "content_hash": digest,
-                "depth": depth, "discovered_from": item.get("discovered_from"),
-                "metadata": extraction.metadata,
-            })
+        self.db.save_node(scan_id, {
+            "url": final_url, "node_type": "page", "hostname": host_of(final_url),
+            "title": extraction.title, "status_code": response.status_code,
+            "content_type": content_type, "size_bytes": len(body), "content_hash": digest,
+            "depth": depth, "discovered_from": item.get("discovered_from"),
+            "metadata": extraction.metadata,
+        })
         if extraction.canonical:
             self.db.save_edge(scan_id, final_url, extraction.canonical, "references", "canonical")
         for tech, evidence in extraction.technologies:
@@ -260,23 +326,18 @@ class Scanner:
             self.db.save_form(scan_id, final_url, form["action"], form["method"], form["fields"])
             self.db.save_endpoint(scan_id, form["action"], "form_action", final_url, "html_form")
             self.db.save_edge(scan_id, final_url, form["action"], "submits_to", "html_form")
-
         for endpoint, endpoint_type in extraction.endpoints:
             self.db.save_endpoint(scan_id, endpoint, endpoint_type, final_url, "inline_javascript")
-
         for target, relation in extraction.assets:
             self._record_resource(scan_id, final_url, target, relation, depth + 1)
-
         for target, relation in extraction.links:
-            self._save_reference(scan_id, final_url, target, relation, "html", depth + 1)
-
-        # Also recognize public API references in external script files already inventoried above.
+            self._queue_url(scan_id, final_url, target, relation, "html", depth + 1)
         self._discover_sitemaps(scan_id, final_url, depth + 1)
 
     def run(self, scan_id: str, seed_url: str, allowed_subdomains: set[str] | None = None) -> None:
         self.scope = Scope(seed_url, allowed_subdomains)
         self.db.set_scan_status(scan_id, "running")
-        count = 0
+        processed = 0
         try:
             while True:
                 scan = self.db.get_scan(scan_id)
@@ -286,10 +347,10 @@ class Scanner:
                 if not item:
                     self.db.mark_finished(scan_id, "completed")
                     break
-                if count >= self.settings.max_pages:
+                if processed >= self.settings.max_pages:
                     self.db.mark_finished(scan_id, "limit_reached")
                     break
-                count += 1
+                processed += 1
                 try:
                     self._process_page(scan_id, item)
                     self.db.queue_status(item["id"], "done")
