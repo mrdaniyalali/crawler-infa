@@ -168,6 +168,21 @@ def _parse_subdomains(values: list[str]) -> list[str]:
     return [part.strip() for value in values for part in value.split(",") if part.strip()]
 
 
+def _print_scan_result(service_local: SiteGraphService, scan_id: str) -> None:
+    result = service_local.db.get_scan(scan_id)
+    if not result:
+        raise SystemExit("Scan record could not be loaded.")
+    print(f"Finished: {result['status']} | pages={result['pages']} | nodes={result['nodes']} | edges={result['edges']}")
+    print("Generating reports:")
+    for fmt in ("json", "csv", "txt", "html", "markdown", "graphml"):
+        try:
+            path = service_local.export(scan_id, fmt)
+            print(f"  {fmt.upper():8} {path}")
+        except Exception as exc:
+            logging.exception("Could not generate %s export for %s", fmt, scan_id)
+            print(f"  {fmt.upper():8} failed: {exc}")
+
+
 def run_cli(args: argparse.Namespace) -> None:
     service_local = SiteGraphService(settings)
     if args.resume:
@@ -176,8 +191,7 @@ def run_cli(args: argparse.Namespace) -> None:
         print(f"Resuming scan {args.resume}…")
         for thread in list(service_local._threads.values()):
             thread.join()
-        result = service_local.db.get_scan(args.resume)
-        print(f"Finished: {result['status']} | pages={result['pages']} | nodes={result['nodes']} | edges={result['edges']}")
+        _print_scan_result(service_local, args.resume)
         return
 
     domain = args.domain or input("Enter authorized domain (e.g. https://example.com): ").strip()
@@ -193,9 +207,7 @@ def run_cli(args: argparse.Namespace) -> None:
     print("Only the seed host and explicitly authorized subdomains will be crawled.")
     for thread in list(service_local._threads.values()):
         thread.join()
-    result = service_local.db.get_scan(scan_id)
-    print(f"Finished: {result['status']} | pages={result['pages']} | nodes={result['nodes']} | edges={result['edges']}")
-    print(f"Exports: {settings.exports_dir}/{scan_id}")
+    _print_scan_result(service_local, scan_id)
 
 
 def main() -> None:
