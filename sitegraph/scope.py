@@ -12,24 +12,24 @@ class ScopeError(ValueError):
 def normalize_url(url: str, base: str | None = None) -> str | None:
     if not url:
         return None
-    candidate = urljoin(base, url) if base else url
-    parts = urlsplit(candidate.strip())
-    if parts.scheme.lower() not in {"http", "https"}:
-        return None
-    if not parts.hostname or parts.username or parts.password:
-        return None
-    host = parts.hostname.rstrip(".").encode("idna").decode("ascii").lower()
     try:
+        candidate = urljoin(base, url) if base else url
+        parts = urlsplit(candidate.strip())
+        scheme = parts.scheme.lower()
+        if scheme not in {"http", "https"}:
+            return None
+        if not parts.hostname or parts.username or parts.password:
+            return None
+        host = parts.hostname.rstrip(".").encode("idna").decode("ascii").lower()
         port = parts.port
-    except ValueError:
+        # Do not turn a website crawler into a scanner for arbitrary ports.
+        if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            return None
+        path = parts.path or "/"
+        netloc = f"[{host}]" if ":" in host else host
+        return urlunsplit((scheme, netloc, path, parts.query, ""))
+    except (ValueError, UnicodeError):
         return None
-    netloc = host
-    if port and not ((parts.scheme.lower() == "http" and port == 80) or
-                     (parts.scheme.lower() == "https" and port == 443)):
-        netloc = f"{host}:{port}"
-    path = parts.path or "/"
-    # Fragments do not identify distinct server resources.
-    return urlunsplit((parts.scheme.lower(), netloc, path, parts.query, ""))
 
 
 def host_of(url: str) -> str:
@@ -61,14 +61,17 @@ class Scope:
     def __init__(self, seed_url: str, allowed_subdomains: set[str] | None = None):
         normalized = normalize_url(seed_url)
         if not normalized:
-            raise ScopeError("Enter a valid http:// or https:// domain")
+            raise ScopeError("Enter a valid public http:// or https:// domain on the default port")
         self.seed_url = normalized
         self.root_host = host_of(normalized)
         self.allowed_hosts = {self.root_host}
-        self.allowed_hosts.update(
-            item.strip().lower().rstrip(".").encode("idna").decode("ascii")
-            for item in (allowed_subdomains or set()) if item.strip()
-        )
+        try:
+            self.allowed_hosts.update(
+                item.strip().rstrip(".").encode("idna").decode("ascii").lower()
+                for item in (allowed_subdomains or set()) if item.strip()
+            )
+        except UnicodeError as exc:
+            raise ScopeError("A supplied subdomain is not a valid hostname") from exc
         for host in self.allowed_hosts:
             if host != self.root_host and not host.endswith("." + self.root_host):
                 raise ScopeError(f"Subdomain {host} is not below {self.root_host}")
