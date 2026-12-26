@@ -19,6 +19,9 @@ class Settings:
     max_retries: int = 2
     verify_tls: bool = True
     respect_robots: bool = True
+    browser_rendering: bool = False
+    browser_timeout_ms: int = 15_000
+    browser_wait_ms: int = 1_200
     database_path: str = "data/sitegraph.sqlite3"
     exports_dir: str = "exports"
     dashboard_host: str = "127.0.0.1"
@@ -30,22 +33,26 @@ class Settings:
         config_path = Path(path)
         if config_path.exists():
             values = json.loads(config_path.read_text(encoding="utf-8"))
-        allowed = {field for field in cls.__dataclass_fields__}
+        allowed = set(cls.__dataclass_fields__)
         values = {key: value for key, value in values.items() if key in allowed}
-        for key in list(values):
+        defaults = cls()
+        for key in allowed:
             env_key = f"SITEGRAPH_{key.upper()}"
-            if env_key in os.environ:
-                raw = os.environ[env_key]
-                default = getattr(cls(), key)
-                if isinstance(default, bool):
-                    values[key] = raw.lower() in {"1", "true", "yes"}
-                elif isinstance(default, int):
-                    values[key] = int(raw)
-                elif isinstance(default, float):
-                    values[key] = float(raw)
-                else:
-                    values[key] = raw
-        return cls(**values)
+            if env_key not in os.environ:
+                continue
+            raw = os.environ[env_key]
+            default = getattr(defaults, key)
+            if isinstance(default, bool):
+                values[key] = raw.lower() in {"1", "true", "yes"}
+            elif isinstance(default, int):
+                values[key] = int(raw)
+            elif isinstance(default, float):
+                values[key] = float(raw)
+            else:
+                values[key] = raw
+        result = cls(**values)
+        result.validate()
+        return result
 
     def validate(self) -> None:
         if self.max_pages < 1:
@@ -54,5 +61,11 @@ class Settings:
             raise ValueError("max_depth cannot be negative")
         if self.request_timeout_seconds <= 0:
             raise ValueError("request_timeout_seconds must be positive")
+        if self.request_delay_seconds < 0:
+            raise ValueError("request_delay_seconds cannot be negative")
         if self.max_response_bytes < 1024:
             raise ValueError("max_response_bytes must be at least 1024 bytes")
+        if self.max_asset_metadata_bytes < 1024:
+            raise ValueError("max_asset_metadata_bytes must be at least 1024 bytes")
+        if self.max_retries < 0 or self.browser_timeout_ms < 1000 or self.browser_wait_ms < 0:
+            raise ValueError("Retry and browser timing values are out of range")
