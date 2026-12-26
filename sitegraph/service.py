@@ -44,6 +44,7 @@ class SiteGraphService:
         subdomains = settings_data.pop("allowed_subdomains", [])
         settings = Settings(**{key: value for key, value in settings_data.items()
                                if key in Settings.__dataclass_fields__})
+        self.db.requeue_interrupted(scan_id)
         self.db.control(scan_id, "queued")
         previous = self._threads.get(scan_id)
         if previous and previous.is_alive():
