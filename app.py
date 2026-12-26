@@ -11,7 +11,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from sitegraph.config import Settings
-from sitegraph.database import Database
 from sitegraph.graphing import build_graph
 from sitegraph.service import SiteGraphService
 
@@ -143,27 +142,33 @@ def export(scan_id: str, fmt: str):
     return FileResponse(path, filename=path.name)
 
 
+def _parse_subdomains(values: list[str]) -> list[str]:
+    return [part.strip() for value in values for part in value.split(",") if part.strip()]
+
+
 def run_cli(args: argparse.Namespace) -> None:
-    db = Database(settings.database_path)
+    service_local = SiteGraphService(settings)
     if args.resume:
-        if not SiteGraphService(settings).resume_scan(args.resume):
+        if not service_local.resume_scan(args.resume):
             raise SystemExit("This scan cannot be resumed. Check its ID and status.")
-        print(f"Resuming scan {args.resume}. Use --dashboard to monitor it.")
+        print(f"Resuming scan {args.resume}…")
+        for thread in list(service_local._threads.values()):
+            thread.join()
+        result = service_local.db.get_scan(args.resume)
+        print(f"Finished: {result['status']} | pages={result['pages']} | nodes={result['nodes']} | edges={result['edges']}")
         return
 
     domain = args.domain or input("Enter authorized domain (e.g. https://example.com): ").strip()
-    subdomains_raw = args.allow_subdomain or input(
-        "Additional authorized subdomains (comma-separated, optional): "
-    ).strip()
-    subdomains = [item.strip() for item in subdomains_raw.split(",") if item.strip()]
-    service_local = SiteGraphService(settings)
+    subdomains = _parse_subdomains(args.allow_subdomain)
+    if not subdomains:
+        raw = input("Additional authorized subdomains (comma-separated, optional): ").strip()
+        subdomains = _parse_subdomains([raw])
     try:
         scan_id = service_local.start_scan(domain, subdomains, args.max_pages, args.max_depth)
     except ValueError as exc:
         raise SystemExit(f"Invalid target: {exc}") from exc
     print(f"Started SiteGraph scan: {scan_id}")
     print("Only the seed host and explicitly authorized subdomains will be crawled.")
-    # CLI runs synchronously so progress and completion are visible in this terminal.
     for thread in list(service_local._threads.values()):
         thread.join()
     result = service_local.db.get_scan(scan_id)
