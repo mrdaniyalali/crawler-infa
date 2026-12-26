@@ -203,6 +203,19 @@ class Database:
                 (status, error, utcnow(), item_id),
             )
 
+    def requeue_interrupted(self, scan_id: str) -> int:
+        """Return queue items left processing by an interrupted application process to pending."""
+        with self.connect() as db:
+            cursor = db.execute(
+                "UPDATE scan_queue SET status='pending',updated_at=? "
+                "WHERE scan_id=? AND status='processing'",
+                (utcnow(), scan_id),
+            )
+            changed = cursor.rowcount
+            if changed:
+                self.history(db, scan_id, "interrupted_queue_recovered", {"items": changed})
+            return changed
+
     def save_domain(self, scan_id: str, hostname: str, classification: str) -> None:
         with self.connect() as db:
             db.execute(
