@@ -19,7 +19,15 @@ The default command prompts for a target domain and optional explicitly authoriz
 python app.py --dashboard
 ```
 
-Open http://127.0.0.1:8000, enter the authorized domain, and click **Start discovery**. The dashboard includes scan controls, progress, an interactive relationship graph, resource inventory, API/form references, scan history, scan comparison API, and report download links.
+Open http://127.0.0.1:8000 and enter the authorized domain. The dashboard includes scan controls, live progress, a resource inventory, passive API/form references, scan history, scan comparison API, and report downloads.
+
+### Architecture canvas
+
+The relationship explorer uses the Excalidraw editor. The crawler's nodes and relationships are arranged into an editable architecture diagram. You can move and annotate elements, rebuild the diagram from scan data, save a scene in the current browser, open an existing `.excalidraw` scene, or export PNG, SVG, and scene JSON.
+
+The editor is loaded from the Excalidraw CDN at runtime, so the browser needs access to `esm.sh` to load the editor. The rest of the dashboard and scan API are served locally by FastAPI. Browser-saved scenes are local to that browser; export a scene file to move it to another device.
+
+The canvas displays up to 140 nodes and 220 relationships to keep editing responsive. The complete discovered inventory and relationships remain available through the resource table and JSON/CSV/GraphML exports.
 
 ## JavaScript-rendered pages (optional)
 
@@ -87,7 +95,7 @@ Settings are in `config.json` and can be overridden using matching `SITEGRAPH_..
 pytest -q
 ```
 
-A GitHub Actions workflow runs the test suite for pushes and pull requests. Docker users can build and run the dashboard with:
+A GitHub Actions workflow runs the Python test suite for pushes and pull requests. Docker users can build and run the dashboard with:
 
 ```bash
 docker build -t sitegraph-intelligence .
@@ -96,4 +104,4 @@ docker run --rm -p 8000:8000 -v "$PWD/data:/app/data" -v "$PWD/exports:/app/expo
 
 ## Current coverage
 
-This is a functional first release of the HTTP discovery, persistence, interactive dashboard, relationship graph, exports, and optional Playwright rendering path. Historical archive integrations (Wayback/Common Crawl), Google Search Console import, PostgreSQL backend, and distributed/concurrent crawling are not included in this release. Content behind authentication, unreferenced files, and browser workflows requiring user interaction are intentionally out of scope.
+This release includes bounded HTTP discovery, SQLite persistence, the Excalidraw architecture editor, resource and interface inventories, exports, scan history, and optional Playwright rendering. Historical archive integrations (Wayback/Common Crawl), Google Search Console import, PostgreSQL backend, and distributed/concurrent crawling are not included. Content behind authentication, unreferenced files, and browser workflows requiring user interaction are intentionally out of scope.
