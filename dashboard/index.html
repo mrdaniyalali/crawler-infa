@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>SiteGraph Intelligence</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">SG</span><span>SiteGraph<span class="muted"> Intelligence</span></span></a>
+      <div class="side-label">WORKSPACE</div>
+      <button class="nav-item active" data-view="overview"><span>◫</span> Overview</button>
+      <button class="nav-item" data-view="graph-view"><span>⌘</span> Architecture graph</button>
+      <button class="nav-item" data-view="resources-view"><span>▤</span> Resources</button>
+      <button class="nav-item" data-view="endpoints-view"><span>⇄</span> Interfaces</button>
+      <div class="side-label history-label">SCAN HISTORY</div>
+      <div id="scan-history" class="scan-history"><div class="empty-small">No scans yet</div></div>
+      <div class="sidebar-footer"><span class="status-dot"></span> Local workspace <span class="version">v1.0</span></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><div class="eyebrow">WEBSITE INTELLIGENCE</div><h1>Architecture discovery</h1></div>
+        <div class="top-actions"><span class="local-pill"><span class="status-dot"></span> LOCAL INSTANCE</span><button id="refresh-btn" class="icon-button" title="Refresh">↻</button></div>
+      </header>
+
+      <section class="scan-panel">
+        <div class="panel-heading"><div><div class="eyebrow">NEW DISCOVERY</div><h2>Map a website</h2><p>Enter a domain you own or are explicitly authorized to assess.</p></div><div class="scan-symbol">◎</div></div>
+        <form id="scan-form">
+          <label for="domain">TARGET DOMAIN</label>
+          <div class="domain-row"><span class="input-icon">↗</span><input id="domain" name="domain" type="url" placeholder="https://example.com" required><button id="start-btn" type="submit" class="primary-button"><span>Start discovery</span><span>→</span></button></div>
+          <div class="advanced-row">
+            <label class="subdomain-field"><span>AUTHORIZED SUBDOMAINS</span><input id="subdomains" placeholder="www.example.com, docs.example.com"></label>
+            <label><span>MAX PAGES</span><input id="max-pages" type="number" min="1" max="10000" value="500"></label>
+            <label><span>MAX DEPTH</span><input id="max-depth" type="number" min="0" max="30" value="8"></label>
+          </div>
+          <div class="scope-note"><span>ⓘ</span> Only the target host and subdomains explicitly listed above are crawled. External dependencies are mapped but not fetched. Robots.txt is respected by default.</div>
+        </form>
+      </section>
+
+      <section id="active-scan" class="active-scan hidden">
+        <div class="active-top"><div><span class="live-dot"></span><strong id="active-status">Scan running</strong><span id="active-domain" class="active-domain"></span></div><div class="controls"><button id="pause-btn" class="secondary-button">Pause</button><button id="resume-btn" class="secondary-button hidden">Resume</button><button id="cancel-btn" class="danger-button">Cancel</button></div></div>
+        <div class="progress-track"><div id="progress-bar"></div></div>
+        <div class="progress-meta"><span id="progress-text">Discovering resources…</span><span id="progress-count">0 pages</span></div>
+      </section>
+
+      <section class="stats-grid">
+        <article class="stat-card"><div class="stat-label">DISCOVERED PAGES <span>↗</span></div><div id="stat-pages" class="stat-value">—</div><div class="stat-foot">HTML documents</div></article>
+        <article class="stat-card"><div class="stat-label">RESOURCES <span>◈</span></div><div id="stat-resources" class="stat-value">—</div><div class="stat-foot">Assets and files</div></article>
+        <article class="stat-card"><div class="stat-label">API REFERENCES <span>⇄</span></div><div id="stat-endpoints" class="stat-value">—</div><div class="stat-foot">Publicly referenced interfaces</div></article>
+        <article class="stat-card"><div class="stat-label">RELATIONSHIPS <span>⌘</span></div><div id="stat-edges" class="stat-value">—</div><div class="stat-foot">Connected architecture edges</div></article>
+      </section>
+
+      <section id="overview" class="content-view">
+        <div class="section-head"><div><div class="eyebrow">DISCOVERY MAP</div><h2>Website architecture</h2><p>Connected pages, assets, domains, and observed references.</p></div><button id="open-graph" class="text-button">Explore graph →</button></div>
+        <div class="graph-card"><div class="graph-toolbar"><div class="graph-legend"><span><i class="legend-page"></i> Pages</span><span><i class="legend-script"></i> Scripts</span><span><i class="legend-asset"></i> Assets</span><span><i class="legend-external"></i> External</span></div><span id="graph-hint">Start a discovery scan to build your map</span></div><div id="mini-graph" class="mini-graph"><div class="graph-empty"><div class="empty-orbit">◎</div><strong>Your architecture map will appear here</strong><span>Start discovery to reveal how this website is connected.</span></div></div></div>
+        <div class="bottom-grid">
+          <div class="data-card"><div class="card-head"><div><h3>Recently discovered pages</h3><p>Pages observed in the active scan</p></div><button class="text-button" data-view-target="resources-view">View all →</button></div><div id="recent-pages" class="table-wrap"><div class="empty-state">No page data yet.</div></div></div>
+          <div class="data-card"><div class="card-head"><div><h3>Discovery summary</h3><p>Inventory overview</p></div></div><div id="summary-list" class="summary-list"><div class="empty-state">Summary will appear after discovery.</div></div></div>
+        </div>
+      </section>
+
+      <section id="graph-view" class="content-view hidden">
+        <div class="section-head"><div><div class="eyebrow">RELATIONSHIP EXPLORER</div><h2>Interactive graph</h2><p>Select a node to inspect its connections.</p></div><div class="graph-actions"><select id="graph-filter"><option value="">All node types</option><option>page</option><option>javascript</option><option>css</option><option>image</option><option>font</option><option>document</option><option>api_reference</option><option>external_dependency</option></select><button id="fit-graph" class="secondary-button">Fit view</button></div></div>
+        <div class="graph-card full-graph"><div id="full-graph" class="full-graph-canvas"><div class="graph-empty"><strong>No graph loaded</strong><span>Start a scan to populate the architecture graph.</span></div></div></div>
+        <div id="node-details" class="node-details">Select a graph node to inspect details.</div>
+      </section>
+
+      <section id="resources-view" class="content-view hidden">
+        <div class="section-head"><div><div class="eyebrow">RESOURCE INVENTORY</div><h2>Discovered resources</h2><p>Search and filter observed website resources.</p></div><div class="resource-controls"><select id="resource-filter"><option value="">All types</option><option>page</option><option>javascript</option><option>css</option><option>image</option><option>font</option><option>document</option><option>media</option><option>external_dependency</option></select><input id="resource-search" placeholder="Search URL or title…"></div></div>
+        <div class="data-card"><div id="resource-table" class="table-wrap"><div class="empty-state">No resources discovered yet.</div></div></div>
+      </section>
+
+      <section id="endpoints-view" class="content-view hidden">
+        <div class="section-head"><div><div class="eyebrow">PASSIVE INTERFACE INVENTORY</div><h2>Forms & API references</h2><p>Publicly observable references only. No requests are sent to discovered endpoints.</p></div></div>
+        <div class="bottom-grid">
+          <div class="data-card"><div class="card-head"><div><h3>API references</h3><p>Routes found in frontend resources</p></div></div><div id="endpoint-table" class="table-wrap"><div class="empty-state">No API references discovered yet.</div></div></div>
+          <div class="data-card"><div class="card-head"><div><h3>HTML forms</h3><p>Declared destinations and methods</p></div></div><div id="form-table" class="table-wrap"><div class="empty-state">No forms discovered yet.</div></div></div>
+        </div>
+      </section>
+
+      <footer class="footer"><span>SiteGraph Intelligence</span><span>Authorized discovery · Relationship-based mapping · Local data storage</span></footer>
+    </main>
+  </div>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
