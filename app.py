@@ -144,6 +144,26 @@ def export(scan_id: str, fmt: str):
     return FileResponse(path, filename=path.name)
 
 
+@app.get("/api/compare/{older_scan_id}/{newer_scan_id}")
+def compare_scans(older_scan_id: str, newer_scan_id: str) -> dict[str, Any]:
+    older = service.db.export_rows(older_scan_id)
+    newer = service.db.export_rows(newer_scan_id)
+    if not service.db.get_scan(older_scan_id) or not service.db.get_scan(newer_scan_id):
+        raise HTTPException(status_code=404, detail="One or both scans were not found")
+    old_nodes = {row["url"] for row in older["nodes"]}
+    new_nodes = {row["url"] for row in newer["nodes"]}
+    old_edges = {(row["source_url"], row["target_url"], row["relation"]) for row in older["edges"]}
+    new_edges = {(row["source_url"], row["target_url"], row["relation"]) for row in newer["edges"]}
+    return {
+        "older_scan_id": older_scan_id,
+        "newer_scan_id": newer_scan_id,
+        "nodes_added": sorted(new_nodes - old_nodes),
+        "nodes_removed": sorted(old_nodes - new_nodes),
+        "edges_added": [list(edge) for edge in sorted(new_edges - old_edges)],
+        "edges_removed": [list(edge) for edge in sorted(old_edges - new_edges)],
+    }
+
+
 def _parse_subdomains(values: list[str]) -> list[str]:
     return [part.strip() for value in values for part in value.split(",") if part.strip()]
 
