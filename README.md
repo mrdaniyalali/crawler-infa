@@ -11,7 +11,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-The default command prompts for a target domain and optional explicitly authorized subdomains, then starts a bounded, robots-aware discovery scan. Results are stored in SQLite. Report exports are generated on demand by the dashboard or API.
+The default command prompts for a target domain and optional explicitly authorized subdomains, then starts a bounded, robots-aware discovery scan. Results are stored in SQLite. When the scan finishes, the CLI automatically generates JSON, CSV, TXT, HTML, Markdown, and GraphML reports under `exports/{scan_id}/`. The dashboard also provides download links, and the API can regenerate individual formats on demand.
 
 ## Dashboard
 
