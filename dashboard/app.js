@@ -35,7 +35,8 @@ $("scan-form").addEventListener("submit", async (event) => {
     const subdomains = $("subdomains").value.split(",").map(x => x.trim()).filter(Boolean);
     const result = await api("/api/scans", {method:"POST", body:JSON.stringify({
       domain:$("domain").value.trim(), allowed_subdomains:subdomains,
-      max_pages:Number($("max-pages").value), max_depth:Number($("max-depth").value)
+      max_pages:Number($("max-pages").value), max_depth:Number($("max-depth").value),
+      render_javascript:$("render-js").checked
     })});
     activeScanId = result.scan_id;
     $("active-scan").classList.remove("hidden");
@@ -112,6 +113,9 @@ function renderScan(scan) {
   $("cancel-btn").classList.toggle("hidden", !running && scan.status !== "paused");
   $("resume-btn").classList.toggle("hidden", !["paused","queued","limit_reached"].includes(scan.status));
   $("graph-hint").textContent = `${fmt(scan.nodes)} nodes · ${fmt(scan.edges)} relationships`;
+  $("export-links").innerHTML = ["json","csv","txt","html","markdown","graphml"].map(fmt =>
+    `<a class="export-link" href="/api/export/${encodeURIComponent(activeScanId)}/${fmt}" download>${fmt.toUpperCase()}</a>`
+  ).join("");
   $("summary-list").innerHTML = [
     ["Scan status",scan.status.replaceAll("_"," ")],["Total nodes",scan.nodes],["Pages",scan.pages],
     ["Resources",scan.resources],["API references",scan.endpoints],["HTML forms",scan.forms],
