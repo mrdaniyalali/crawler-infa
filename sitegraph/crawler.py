@@ -407,7 +407,13 @@ class Scanner:
                     self.db.queue_status(item["id"], "done")
                 except Exception as exc:
                     logger.exception("Failed to process %s", item["url"])
-                    self.db.queue_status(item["id"], "error", str(exc))
+                    attempts = int(item.get("attempts") or 1)
+                    if attempts <= self.settings.max_retries:
+                        self.db.queue_status(item["id"], "pending", str(exc))
+                        self.db.observe(scan_id, item["url"], "retry_scheduled",
+                                        f"Attempt {attempts} failed; retry limit is {self.settings.max_retries}: {exc}")
+                    else:
+                        self.db.queue_status(item["id"], "error", str(exc))
                     self.db.increment_error(scan_id)
         except Exception:
             logger.exception("Scan %s failed", scan_id)
