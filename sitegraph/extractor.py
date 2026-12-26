@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 API_PATTERNS = [
-    re.compile(r"""["'\x60]((?:https?://[^"'\x60\s]+|/[^"'\x60\s]*)?(?:/api/|/graphql\b)[^"'\x60\s]*)["'\x60]""", re.I),
+    re.compile(r"""["'\x60]((?:https?://[^"'\x60/\s]+)?/(?:api(?:/[^"'\x60\s]*)?|graphql(?:/[^"'\x60\s]*)?))["'\x60]""", re.I),
     re.compile(r"""["'\x60]((?:https?://[^"'\x60\s]+)?[^"'\x60\s]*graphql[^"'\x60\s]*)["'\x60]""", re.I),
 ]
 WS_PATTERN = re.compile(r"""["'\x60]((?:wss?|https?)://[^"'\x60\s]+)["'\x60]""", re.I)
@@ -58,9 +58,14 @@ def extract_html(html: str, base_url: str) -> Extraction:
     }
     for tag_name, (attribute, kind, relation) in asset_map.items():
         for tag in soup.find_all(tag_name):
-            value = tag.get(attribute)
+            value = tag.get(attribute) or tag.get("data-src") or tag.get("data-original")
             if value:
                 _add_unique(out.assets, (urljoin(base_url, value), relation))
+            if tag_name == "img" and tag.get("srcset"):
+                for candidate in tag["srcset"].split(","):
+                    candidate_url = candidate.strip().split(" ", 1)[0]
+                    if candidate_url:
+                        _add_unique(out.assets, (urljoin(base_url, candidate_url), relation))
             if tag_name == "video" and tag.get("poster"):
                 _add_unique(out.assets, (urljoin(base_url, tag["poster"]), "loads"))
 
@@ -93,8 +98,9 @@ def extract_html(html: str, base_url: str) -> Extraction:
         out.forms.append({"action": action, "method": method, "fields": fields})
 
     for script in soup.find_all("script"):
-        if script.string:
-            out.endpoints.extend(find_endpoints(script.string, base_url, "inline_javascript"))
+        script_text = script.get_text()
+        if script_text:
+            out.endpoints.extend(find_endpoints(script_text, base_url, "inline_javascript"))
 
     for meta in soup.find_all("meta"):
         key = meta.get("name") or meta.get("property")
@@ -104,9 +110,9 @@ def extract_html(html: str, base_url: str) -> Extraction:
     generator = out.metadata.get("generator")
     if generator:
         out.technologies.append((generator.split()[0], f"meta generator: {generator}"))
-    for script_url, _ in out.assets:
-        if "wp-content" in script_url:
-            out.technologies.append(("WordPress", f"resource path: {script_url}"))
+    for asset_url, _ in out.assets:
+        if "wp-content" in asset_url:
+            out.technologies.append(("WordPress", f"resource path: {asset_url}"))
     return out
 
 
@@ -119,7 +125,7 @@ def find_endpoints(text: str, base_url: str, source: str = "javascript") -> list
                 continue
             resolved = urljoin(base_url, value)
             path = urlsplit(resolved).path.lower()
-            if "/api/" in path or "graphql" in path:
+            if "/api/" in path or path.rstrip("/").endswith("/api") or "graphql" in path:
                 _add_unique(found, (resolved, "graphql" if "graphql" in path else "api"))
     for match in WS_PATTERN.findall(text):
         if match.lower().startswith(("ws://", "wss://")):
