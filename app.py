@@ -28,6 +28,7 @@ class ScanRequest(BaseModel):
     allowed_subdomains: list[str] = Field(default_factory=list)
     max_pages: int = Field(default=500, ge=1, le=10000)
     max_depth: int = Field(default=8, ge=0, le=30)
+    render_javascript: bool = False
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -52,7 +53,8 @@ def scans() -> list[dict[str, Any]]:
 def create_scan(payload: ScanRequest) -> dict[str, str]:
     try:
         scan_id = service.start_scan(
-            payload.domain, payload.allowed_subdomains, payload.max_pages, payload.max_depth
+            payload.domain, payload.allowed_subdomains, payload.max_pages, payload.max_depth,
+            payload.render_javascript,
         )
         return {"scan_id": scan_id, "status": "queued"}
     except ValueError as exc:
@@ -164,7 +166,7 @@ def run_cli(args: argparse.Namespace) -> None:
         raw = input("Additional authorized subdomains (comma-separated, optional): ").strip()
         subdomains = _parse_subdomains([raw])
     try:
-        scan_id = service_local.start_scan(domain, subdomains, args.max_pages, args.max_depth)
+        scan_id = service_local.start_scan(domain, subdomains, args.max_pages, args.max_depth, args.render_javascript)
     except ValueError as exc:
         raise SystemExit(f"Invalid target: {exc}") from exc
     print(f"Started SiteGraph scan: {scan_id}")
@@ -185,6 +187,8 @@ def main() -> None:
                         help="Explicitly authorize a subdomain (repeat or comma separate)")
     parser.add_argument("--max-pages", type=int, default=settings.max_pages)
     parser.add_argument("--max-depth", type=int, default=settings.max_depth)
+    parser.add_argument("--render-javascript", action="store_true",
+                        help="Render in-scope pages with Playwright (install Chromium first)")
     args = parser.parse_args()
     if args.dashboard:
         import uvicorn
